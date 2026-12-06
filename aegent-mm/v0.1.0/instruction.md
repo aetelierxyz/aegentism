@@ -5,7 +5,7 @@ Staged specification and runbook for the agent that builds and operates `aegent-
 ## 1. Objective
 
 ```
-wallet     the sub-account that holds only aegent-mm funds, instance aegent-mm-00
+wallet     the futures wallet whose USDC balance holds only aegent-mm funds, instance aegent-mm-00
 V          liquidation value of the wallet in USDC, definition 5.8
 V0         V at the first live start; 100 USDC on the first test
 target     V ≥ V0 at every daily checkpoint, 00:00 UTC
@@ -29,10 +29,10 @@ loss cap   d = 0.20 on the first test: the guard closes everything when V < 80 U
 |---|---|
 | venue | Binance USDⓈ-M futures, USDC-margined perpetual contracts |
 | contract | SOLUSDC only |
-| account | verified, futures enabled; funds in a dedicated sub-account |
+| account | verified, futures enabled; funds in a dedicated sub-account (leverage cap 5x) or in the main account, where the USDC futures balance holds only these funds |
 | modes | one-way position mode, cross margin, single-asset mode |
 | leverage | the smallest setting under which the start preconditions of definition 5.4 hold |
-| API key | trade-only, no withdrawal right, restricted to the server's address; set by the operator in the server's environment |
+| API key | trade-only, no withdrawal right, restricted to the server's address; set by the operator in the server's environment or in files only the operator can open |
 
 ## 4. Repositories
 
@@ -49,13 +49,15 @@ loss cap   d = 0.20 on the first test: the guard closes everything when V < 80 U
 
 | Id | Capability | Repository | Needed for |
 |---|---|---|---|
-| P1 | futures market data: order book, trades, best bid and ask, mark price and funding, contract rules | `aetelier-sdk` | collection, live prices |
+| P1 | futures market data: order book, trades, best bid and ask, mark price and funding, contract rules | `aetelier-sdk` | collection |
 | P2 | converter from Binance's public trade history to the collector's trades parquet | `aetelier-sdk` | long backtraces |
 | P3 | signed private client: orders, cancels, user data stream, account, fees, brackets, dead-man switch, stop orders | `aetelier-sdk` | live runs, gates 3 and 4 |
 | P4 | re-arming maker pair order source, with price bars in its output | `aetelier-tracer` | backtraces, gate 2 |
 
 - Each is neutral work in its own repository, agreed with the operator before code is written.
 - A stage that needs a missing capability waits for it.
+- Live prices come from the private client's requests for the last price, the best bid and ask and the mark price, once per second.
+- Account events that wait together are processed together, and the orders that follow them are sent nearest level first. Sent farthest first, an order placed late can trade before a nearer one exists; that ended two demo runs by failure on 2026-12-05.
 
 ## 6. Program
 
@@ -63,11 +65,11 @@ A Rust workspace in this repository.
 
 | Part | Responsibility | Touches |
 |---|---|---|
-| core | `Θ`, `R`, binding checks, `s0`, `Quote`, `Step`, `Value`, `Stop`, cells: exactly the definition | nothing |
+| core | `Θ`, `R`, binding checks, presets, `s0`, `Quote`, `Step`, `Value`, `Stop`, cells: exactly the definition | nothing |
 | cells file | writes the orders file of definition 5.12 from `Θ` | a file |
 | accounting | runs `Value` and `Stop` over tracer's fills and bars; produces the run ledger and the exit | tracer's output |
 | sweep | builds candidates, calls tracer, collects reports | tracer |
-| runner | live: reads the binding, verifies account and preconditions, runs `Init`, `Run` and `Closing`; renews the dead-man switch; keeps the backstop orders; reconciles after a reconnection | the SDK |
+| runner | live: reads the binding and the prices, verifies account and preconditions, runs `Init`, `Run` and `Closing`; renews the dead-man switch; keeps the backstop order; reconciles after a reconnection | the SDK |
 | status and log | read-only JSON status; JSON-lines event log | HTTP, a file |
 
 - One code path: live operation and replay accounting use the same core.
@@ -88,7 +90,7 @@ A Rust workspace in this repository.
 ## 8. Backtrace and choice of Θ
 
 ```
-candidates   a small lattice: range width around the start price, level spacing δ, TP on or off
+candidates   a small lattice: band β of the range preset, number of grids N, TP on or off
 sizing       q = the largest lot whose range-bound loss stays within the loss budget V − V0·(1 − d)
 replay       each candidate from many start dates:  cells file → tracer → accounting
 split        candidates are chosen on one period and confirmed on a later one
@@ -108,7 +110,7 @@ decision     the operator approves one Θ, or none
 | 1 properties | invariants I1 to I4, cell properties C1 to C4 and the profit identity hold on generated tapes; the reference instance reproduces definition section 7 | the core |
 | 2 parity | the replay of a real Binance SOLUSDC grid over its real period reproduces the app's matched pairs: same count, same levels; each difference explained | P4; the grid's history from the operator |
 | 3 demo plumbing | on Binance's demo environment: start, a fill and its opposite order, stop by command, stop by guard, a backstop trade, expiry of the dead-man switch, reconnection with reconciliation | P3; demo keys set by the operator |
-| 4 dry-run | on the real sub-account: binding read, account and preconditions verified, the order list equals `Quote(s0)` plus the two backstop orders, nothing sent | P3; keys set by the operator |
+| 4 dry-run | on the real account of the run: binding read, account and preconditions verified, the order list equals `Quote(s0)`, nothing sent | P3; keys set by the operator |
 
 - Gates 2 and 3 also settle the assumptions of definition section 9 that they can observe: the opposite order on a partial fill, fee rates, stop-order mechanics, the behaviour of the dead-man switch.
 - A failed gate stops the sequence. The fix follows the change classes of section 12.
@@ -123,11 +125,21 @@ decision     the operator approves one Θ, or none
 | stop | operator, or an exit of the definition | `Command(stop, keep)`, or the exit's own closing |
 | after | — | nothing restarts by itself |
 
+| Command | Effect |
+|---|---|
+| `aegent-mm check <settings>` | reads the contract rules, the account and the prices and prints the plan: `Θ`, `R`, the binding, the start orders, the backstop triggers and the account findings; writes the result to `check.json` in the run directory; sends nothing |
+| `aegent-mm run <settings>` | starts a run on the venue's demo environment |
+| `aegent-mm run <settings> --live` | starts a run on the production venue |
+| `aegent-mm close <settings>` | after a program that ended without closing: cancels every order and conditional order on the symbol, closes the position with a reduce-only market order and verifies both; `--live` is required on the production venue |
+
+- The settings file carries `Θ` as a range preset or as bounds, `R`, the program values and where the key is read from: the names of environment variables (`api_key_env`, `hmac_secret_env` or `ed25519_key_env`) or the paths of files only their owner can open (`api_key_file`, `hmac_secret_file`). The settings file never holds a key: a field that holds one is refused and not repeated. `aegent-mm/runner/settings.example.toml` shows every field.
+- An interrupt or terminate signal is `Command(stop, keep)`; `keep` follows `on_signal` in the settings.
+- After an exit by `guard` the file `guard-tripped.json` is written beside the status file. No run starts while it exists; removing it is the operator's reset.
 - Host: the home server, as a container. The development machine builds, tests, backtraces and runs gate 4.
 - The agent prepares server commands as single commands. The operator runs them.
 - Exchange-side protections follow definition 6.1. `T_dead`, `T_data` and `T_stream` are set with `Θ` and shown in the dry-run.
 
-By-hand procedure when the server is unreachable, by the operator, in the Binance app, on the sub-account:
+By-hand procedure when the server is unreachable, by the operator, in the Binance app, on the account of the run:
 
 1. Cancel all open orders on SOLUSDC, stop orders included.
 2. Close the SOLUSDC position at market.
@@ -142,7 +154,8 @@ By-hand procedure when the server is unreachable, by the operator, in the Binanc
 | `h`, `pos` | empty level, position |
 | `pi_last`, `v`, `v0`, `floor` | `Π_last`, `V`, `V0`, `V0·(1 − d)` |
 | `rho` | risk ratio |
-| `orders_resting`, `orders_expected` | resting orders, size of `Quote(s)` plus backstop orders |
+| `orders_resting`, `orders_expected` | resting orders, size of `Quote(s)` |
+| `backstop` | trigger of the resting backstop order, or none |
 | `age_data_ms`, `age_stream_ms`, `age_deadman_ms` | time since the last price, the last user-stream message, the last dead-man renewal |
 | `checkpoint` | result of the last daily checkpoint |
 
@@ -150,6 +163,7 @@ By-hand procedure when the server is unreachable, by the operator, in the Binanc
 |---|
 | `V` is within a set distance of the floor |
 | the resting orders differ from `Quote(s)` |
+| a position is open without its backstop order |
 | a run ended by `guard`, `backstop`, `failure` or `risk` |
 
 - The status is served read-only on the server's internal network. `aetelier-sentinel` probes it with an `http` target judged on a JSON field.

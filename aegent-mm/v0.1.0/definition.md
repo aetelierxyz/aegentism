@@ -1,6 +1,6 @@
 # aegent-mm v0.1.0 — definition
 
-Semi-formal definition of the market-making strategy run by `aegent-mm`. Facts about Binance are dated 2026-11-22.
+Semi-formal definition of the market-making strategy run by `aegent-mm`. Facts about Binance are dated 2026-11-22 unless a row gives another date.
 
 ## 1. Scope
 
@@ -66,6 +66,7 @@ Price(P_last, P_mark, b, a)    new market prices
 Funding(amount)                signed funding payment
 Reject(i)                      the exchange refused, canceled or expired the order for level i
 Backstop                       a backstop order of 6.1 traded
+Close(x, px, fee)              x units of the closing order or of a backstop order traded at price px
 Command(stop, keep)            operator stop; keep = true leaves the position open
 Tick                           at least once per second
 ```
@@ -96,16 +97,17 @@ Requirements on every member:
 | lot step | `σ` | 0.01 SOL | reported, observed |
 | minimum notional | `ν` | 5 USDC | reported |
 | maximum resting orders per symbol | `n_max` | 200 | reported |
-| maker fee | `f_m` | 0 on fills of 2026-08-13 and 2026-08-14 | observed for those dates |
-| taker fee | `f_t` | 0.04% | unverified |
-| maintenance margin rate, first bracket | `mmr` | 0.5% | derived |
-| leverage cap | `ℓ_max` | 5x for a sub-account of a regular user | reported |
+| maker fee | `f_m` | 0 on fills of 2026-08-13, 2026-08-14, 2026-12-04 and 2026-12-05 | observed for the first three dates; measured on production on 2026-12-05: the rate read at the start and three fills |
+| taker fee | `f_t` | 0.04% | measured on production on 2026-12-05: the rate read at the start and the fee of one trade |
+| maintenance margin rate, first bracket | `mmr` | 0.5% | derived; measured on production on 2026-12-05: the bracket table read at the start |
+| leverage cap | `ℓ_max` | 5x for a sub-account of a regular user; 100x in the bracket table read on a main account | the first observed by the operator in the trading interface on 2026-12-05; the second measured on production on 2026-12-05 |
 | price band | — | buy price ≤ mark × 1.05, sell price ≥ mark × 0.95 | documented rule, reported multipliers |
 | funding interval | — | 8 h | reported default, not confirmed for SOLUSDC |
 
 - `B` is read from the exchange at the start of every run: `exchangeInfo`, `commissionRate`, `leverageBracket`.
 - `Θ` and `R` are checked against the values read (section 5.1). An inadmissible `Θ` prevents the start.
 - Fee rates are recorded in the run's report. They never prevent a start.
+- Tick size, lot step, minimum notional and maximum resting orders were read with the values of this table at the start of a run on production on 2026-12-05. Status: measured.
 
 ### 4.2 Account
 
@@ -114,7 +116,7 @@ Requirements on every member:
 | position mode | one-way |
 | margin mode | cross |
 | asset mode | single-asset |
-| funds | a sub-account that holds only this strategy's funds |
+| funds | a futures wallet whose USDC balance holds only this strategy's funds: a dedicated sub-account, or the main account |
 
 - The program verifies the modes and the leverage setting. It does not change account-wide modes.
 
@@ -137,8 +139,12 @@ Requirements on every member:
 
 - A `GTC` order that crosses on arrival trades at once as taker.
 - A `GTC` order expires one year after placement.
-- Minimum notional applies to every new order.
+- Minimum notional applies to every new order that is not reduce-only. Status: documented.
 - The remainder of a partly filled order keeps resting.
+- A conditional order is placed through the venue's algo order service; the order endpoint refuses it. Status: documented.
+- A close-position order is accepted only while a position is open. Status: measured on the demo environment on 2026-12-02.
+- A close-position stop order is accepted with a trigger 37% below the mark price. Status: measured on the demo environment on 2026-12-05. A trigger 20% below the price was accepted on production on the same date. Status: measured.
+- The venue expires a close-position order when the position closes. Status: documented; measured on production on 2026-12-05, where the expiry was reported 6 ms after the trade that closed the position.
 
 ### 4.5 Fill reporting
 
@@ -153,6 +159,7 @@ Requirements on every member:
 Trade(i, x, px, fee, maker)   from ORDER_TRADE_UPDATE with execution type TRADE:  x = l,  px = L,  fee = n or 0,  maker = m
 r_i                           z of the order at level i
 Fill(i)                       X = FILLED, equivalently z = q
+Close(x, px, fee)             a trade of the closing order or of a backstop order:  x = l,  px = L,  fee = n or 0
 Reject(i)                     X = REJECTED, EXPIRED or EXPIRED_IN_MATCH, or CANCELED without a cancel sent by the program
 ```
 
@@ -187,6 +194,8 @@ R = ( M, ℓ )
 - `q` is set directly. It is not derived from `M` and `ℓ`.
 - A `TP` or `SL` given as ROI is converted at start: amount = ROI·`M`.
 - Sizing preset, Binance's rule: `q_binance(M, ℓ) = 0.8·M·ℓ / Σ_{i≠h0} p_i`, expressed in multiples of `σ`.
+- Range preset, from a centre price `c`, a band `β` with `0 < β < 1` and `N`: `δ = 2·β·c / N` rounded down to the tick, `L = c − N·δ/2` rounded to the nearest tick, `U = L + N·δ`. `c` is the mid price `(b + a)/2` at the time the parameters are fixed.
+- Smallest quantity: `q_min = ν / L` rounded up to the lot step.
 
 ### 5.2 Derived quantities
 
@@ -208,8 +217,9 @@ phase  ∈ { Init, Run, Closing, Ended }
 h0     ∈ { 1..N − 1 }        empty level at start
 h      ∈ { 0..N }            empty level now: the level of the last completed fill
 r_i    ∈ [0, q)              filled part of the resting order at level i; 0 where no order is partly filled
-ledger                       every trade with level, side, quantity, price, fee, maker flag and time; every funding payment
-pos    = q·(h0 − h) + Σ_{i<h} r_i − Σ_{i>h} r_i
+ledger                       every trade with level, side, quantity, price, fee, maker flag and time;
+                             every trade of the closing order and of a backstop order; every funding payment
+pos    = Σ_buys x − Σ_sells x                     over the ledger
 ```
 
 ### 5.4 Initial state
@@ -227,11 +237,10 @@ preconditions, all required before any order is sent
 construction
   P0  = P_last at start
   h0  = argmin_i |p_i − P0|        a tie goes to the lower i
-  send  buy  q @ p_i  for every i < h0
-  send  sell q @ p_i  for every i > h0
+  send  buy  q @ p_i  for every i < h0 ,  nearest level first
+  send  sell q @ p_i  for every i > h0 ,  nearest level first
   s0  = ( Init, h0, h0, r = 0, empty ledger )
-  send the two backstop orders of 6.1
-  phase → Run when all N orders and both backstop orders are acknowledged
+  phase → Run when all N orders are acknowledged
   Reject during Init → Closing, reason failure
 ```
 
@@ -252,8 +261,9 @@ Quote(s) = { buy (q − r_i) @ p_i : i < h }  ∪  { sell (q − r_i) @ p_i : i 
 ```
 Step(s, Trade(i, x, px, fee, maker))
   add the trade to the ledger
-  r_i ← r_i + x
-  if r_i = q:   r_i ← 0 ;  Fill(i)
+  if r_i + x < q:                             r_i ← r_i + x
+  if r_i + x = q and i ∈ { h − 1 , h + 1 }:   r_i ← 0 ;  Fill(i)
+  if r_i + x = q and i ∉ { h − 1 , h + 1 }:   h and r unchanged ;  Closing, reason failure
 
 Fill(i)                               i = h − 1 for a buy ,  i = h + 1 for a sell
   g ← h
@@ -263,6 +273,7 @@ Fill(i)                               i = h − 1 for a buy ,  i = h + 1 for a s
       after a sell fill:   buy  q @ p_g ,  g = i − 1
 
 Step(s, Funding(amount))              add the payment to the ledger
+Step(s, Close(x, px, fee))            add the trade to the ledger
 Step(s, Reject(i))                    Closing, reason failure
 Step(s, Backstop)                     Closing, reason backstop
 Step(s, Command(stop, keep))          Closing, reason command
@@ -273,14 +284,16 @@ after every Step                      Stop is evaluated
 - Partial fill: the remainder keeps resting. No opposite order is sent before the order is complete.
 - Crossing order: its trades are processed as any other `Trade`; the fee is the taker fee.
 - A fill price can be better than the level price. The ledger keeps the actual price.
+- A complete fill away from the empty level can follow from the delay between a fill and its opposite order. The ledger keeps the trade, so `pos` stays exact, and the run ends.
+- A `Price` event with a price at or below zero, or with `b > a`, is refused and changes nothing.
 
 ### 5.7 Invariants
 
 | Id | Statement | Basis |
 |---|---|---|
 | I1 | after every `Step` the resting orders equal `Quote(s)` | R2 |
-| I2 | a `Fill` occurs only at level `h − 1` or `h + 1` | the exchange fills better prices first |
-| I3 | `pos = q·(h0 − h) + Σ_{i<h} r_i − Σ_{i>h} r_i` | I1, I2 |
+| I2 | a `Fill` occurs only at level `h − 1` or `h + 1` | the exchange fills better prices first; a complete fill elsewhere ends the run, 5.6 |
+| I3 | `pos = q·(h0 − h) + Σ_{i<h} r_i − Σ_{i>h} r_i` until a complete fill away from the empty level or a `Close` event | I1, I2 |
 | I4 | `−q·(N − h0) ≤ pos ≤ q·h0` | I3 and `r_i < q` |
 
 ### 5.8 Value
@@ -301,7 +314,7 @@ unmatched   = Π_last − matched − funding
 ROI         = Π_last / M
 
 wallet
-  W         = wallet balance of the sub-account
+  W         = balance of the futures wallet of 4.2
   e         = average entry price of the open position
   V         = W + pos·(x − e) − f_t·|pos|·x ,     x = b if pos > 0 ,  x = a if pos < 0
   V         = W                                   if pos = 0
@@ -317,7 +330,7 @@ wallet
 |---|---|---|---|
 | 1 | `guard` | `V < V0·(1 − d)`, section 6 | closed |
 | 2 | `backstop` | `Backstop`, section 6.1 | closed by the exchange |
-| 3 | `failure` | `Reject(i)`; no `Price` event for `T_data`; user data stream lost for `T_stream` | closed if `close_risk` is on |
+| 3 | `failure` | `Reject(i)`; a complete fill away from the empty level; no `Price` event for `T_data`; user data stream lost for `T_stream` | closed if `close_risk` is on |
 | 4 | `risk` | `ρ < 1` | closed if `close_risk` is on |
 | 5 | `sl` | `SL` set and `Π_trig ≤ SL` | closed if `close_tp_sl` is on |
 | 6 | `price` | `P_top` set and `P_trig ≥ P_top`, or `P_bot` set and `P_trig ≤ P_bot` | closed if `close_tp_sl` is on |
@@ -337,9 +350,11 @@ occupied margin  = max( |pos·P_mark + Σ_bids| , |pos·P_mark − Σ_asks| ) / 
 Σ_bids, Σ_asks   = notional of the resting buys, notional of the resting sells
 
 Closing
-  cancel every resting order of the symbol, backstop orders included
-  if pos ≠ 0 and the reason closes the position:      send a reduce-only MARKET order for |pos|
-  verify: no resting orders, and pos = 0 when the position was closed
+  cancel every resting order of the symbol, the backstop order included
+  read the position from the account
+  if it is not zero and the position is not kept:     send a reduce-only MARKET order for its size
+  every trade of that order is a Close event
+  verify: no resting orders, and a zero position unless it is kept
   Ended(reason); the ledger is closed
 ```
 
@@ -410,12 +425,12 @@ accounting, by this program, on that output
 
 ```
 Program    = ( V0, d, T_dead, T_data, T_stream, runs )
-wallet     = the sub-account of 4.2
-V0         = V at the first live start; later runs do not change it
+wallet     = the futures wallet of 4.2
+V0         = V at the first live start; later runs do not change it ;  V0 > 0
 d          = loss cap ,  0 < d < 1
-T_dead     = countdown of the dead-man switch
-T_data     = longest tolerated silence of market data
-T_stream   = longest tolerated loss of the user data stream
+T_dead     = countdown of the dead-man switch ,  positive
+T_data     = longest tolerated silence of market data ,  positive
+T_stream   = longest tolerated loss of the user data stream ,  positive
 guard      : V < V0·(1 − d)   →   every resting order is canceled and the position is closed, with or without an active run
                                    an active run ends with reason guard
                                    no run starts until the operator resets the guard
@@ -429,26 +444,33 @@ checkpoint : every day at 00:00 UTC, record V and whether V ≥ V0
 
 ### 6.1 Exchange-side protections
 
-They act when the program is dead. With the program alive the guard acts first.
+The dead-man switch acts when the program is dead. The backstop order acts while the program is alive and, after its death, only until the dead-man switch fires. With the program alive the guard acts first while the run has earned less than its closing fee; after that a backstop order can trade before the guard.
 
 ```
 dead-man switch
   a countdown of T_dead on the symbol, renewed by the program at least every T_dead / 3 while a run is active
-  without renewal the exchange cancels every resting order of the symbol
+  without renewal the exchange cancels every resting order of the symbol, the backstop order included
 
-backstop orders, sent in Init and canceled in Closing
+backstop order, one at most, for the open position
   budget      B       = V − V0·(1 − d)                          at start
   long side   D_low   = ( B − q·δ·h0·(h0 − 1)/2 ) / ( q·h0 )
   short side  D_high  = ( B − q·δ·(N − h0)·(N − h0 − 1)/2 ) / ( q·(N − h0) )
-  sell stop, close-position, trigger  L − D_low                 closes a long position
-  buy  stop, close-position, trigger  U + D_high                closes a short position
+  pos > 0     sell stop, close-position, trigger  L − D_low
+  pos < 0     buy  stop, close-position, trigger  U + D_high
+  pos = 0     none
+  placed when the position opens or changes side, canceled in Closing
   triggers are rounded to the tick toward the range
-  a backstop trade  →  event Backstop  →  Closing, reason backstop
+  a trigger at or below zero is not sent: that side has no backstop
+  an order the venue refuses leaves the position without a backstop: the run goes on and reports it
+  every trade of a backstop order is a Close event; the first is also the event Backstop  →  Closing, reason backstop
 ```
 
 - Start precondition: `D_low > 0` and `D_high > 0`. The loss at each range bound after a one-way move is then smaller than the budget `B`.
 - The distances ignore fees, funding and profit earned during the run.
 - A position kept open after a run has no backstop order.
+- After the dead-man switch has fired, an open position has no backstop order and no program: its loss is bounded only by the balance of the futures wallet until the operator closes it. Status: measured on the demo environment on 2026-12-05, where the conditional order was listed before the program was killed and was gone, with the 20 resting orders, 90 s later.
+- A backstop order the venue refuses is canceled and sent again after 10 s while the position keeps its side.
+- Between the opening of a position and the acknowledgement of its backstop order the position has no backstop. That interval was 0.7 s and 1.2 s on production on 2026-12-05. Status: measured.
 
 ## 7. Reference instance
 
@@ -517,20 +539,21 @@ Neutral mode, arithmetic spacing.
 | order failure | grid expires | run ends | documented |
 | position at an exit | two toggles: on TP/SL trigger, on order failure or risk trigger | same: `close_tp_sl`, `close_risk`; the guard always closes | documented, observed |
 | price outside the range | no new positions; trading resumes when the price returns | same | documented |
-| funds | Trading Bots account, apart from Spot and Futures | dedicated sub-account | differs by venue feature |
+| funds | Trading Bots account, apart from Spot and Futures | futures wallet of 4.2: dedicated sub-account or main account | differs by venue feature |
 | position and asset mode | one-way, single-asset | same | documented |
 | fees | follow the futures fee schedule | read at start, reported | documented |
 | restart | manual | manual | same |
 | modify parameters | ends the grid and creates a new one | stop command, then a new start | documented |
 | wallet guard | none | `V < V0·(1 − d)` | added here |
-| exchange-side protections | not needed: the bot runs at the exchange | dead-man switch and two backstop orders, section 6.1 | added here |
+| exchange-side protections | not needed: the bot runs at the exchange | dead-man switch and one backstop order for the open position, section 6.1 | added here |
 | not covered | Long and Short modes, geometric spacing, trailing up and down, grid trigger, auto-add margin, more than 169 grids | — | out of scope |
 
 ## 9. Status of facts
 
 | Status | Meaning |
 |---|---|
-| observed | seen in the Binance app: configuration, open orders and details of a SOLUSDC grid created on 2026-11-22; matched history of an older SOLUSDC grid with fills on 2026-08-13 and 2026-08-14 |
+| observed | seen in the Binance app: configuration, open orders and details of a SOLUSDC grid created on 2026-11-22; matched history of an older SOLUSDC grid with fills on 2026-08-13 and 2026-08-14; history of a SOLUSDC grid that ran on 2026-12-04 |
+| measured | result of a request sent to the venue on the date given, on the demo environment or on production as stated |
 | documented | stated on a Binance page listed in section 10 |
 | reported | read from Binance's public API on 2026-11-22 |
 | derived | computed from observed or documented values |
@@ -548,6 +571,36 @@ Observed in the matched history of the older grid, 0.16 SOL per order, step 0.44
 | pairing order | the later sell was paired first |
 | totals | 24 matched trades, 1.69 USDC |
 
+Observed in the history of the grid of 2026-12-04, 0.11 SOL per order, step 1.28:
+
+| Observation | Value |
+|---|---|
+| pair | buy at 56.32 at 16:47:17, then sell at 57.60 at 17:25:08 |
+| pair | buy at 55.04 at 16:47:43, then sell at 56.32 at 16:47:48 |
+| matched profit of each pair | 0.1408 USDC = 0.11 × 1.28 |
+| fee on each of the four legs | 0 |
+| totals | 10 matched pairs, 1.40 USDC; 5 orders without a pair |
+| end | after 8 h 31 min, by the profit setting |
+
+- The operator set this grid as a band of 20% around 64.00 with 20 grids. The range preset of 5.1 gives `L` = 51.20, `U` = 76.80 and `δ` = 1.28 for it, and the three prices above are its levels 3, 4 and 5. Status: derived.
+
+Measured on production on 2026-12-05, one run of the program: 20 grids, 0.11 SOL per order, step 1.13, range 45.58 to 68.18, start price 56.88, margin 15 USDC at 20x, times in UTC:
+
+| Measurement | Value |
+|---|---|
+| start | 20 orders accepted in 4.9 s |
+| pair | buy at 55.75 at 19:01:03, then sell at 56.88 at 21:03:41 |
+| matched profit of the pair | 0.1243 USDC = 0.11 × 1.13 |
+| fee on each of the three maker fills | 0 |
+| fill reports | four trades, each one `ORDER_TRADE_UPDATE` with its commission in USDC |
+| opposite order | accepted 0.3 s, 0.6 s and 0.3 s after its fill |
+| backstop order | sell stop at 44.53, acknowledged 0.7 s and 1.2 s after the fill that opened the position; expired by the venue when the position closed; canceled 0.3 s after the exit |
+| funding | no payment reported; a position was open from 19:01:03 to 21:03:41 and from 23:00:27 to 23:01:04 |
+| exit | take-profit of 0.15 USDC on the last price at 23:01:01, 34 s after a buy at 55.75 |
+| closing order | 0.11 SOL sold at 55.98 in one trade, fee 0.00246312 USDC = 0.04% of 6.1578 |
+| end | 8.4 s after the exit: no resting order, no conditional order, position 0 |
+| total | 0.14713688 USDC after 5 h 11 min: 0.1243 matched, 0.0253 on the closed position, less the closing fee |
+
 Assumed:
 
 | Assumption | Affects |
@@ -557,16 +610,13 @@ Assumed:
 | one `ORDER_TRADE_UPDATE` is pushed per trade and carries the commission of that trade | 4.5 |
 | a tie between two nearest levels goes to the lower level | 5.4 |
 | the toggle for TP and SL also governs the price stops | 5.9 |
-| close-position stop orders exist for this contract and are not canceled by the dead-man switch | 6.1 |
 | the exchange fills resting orders at better prices first | I2 |
 
 Unverified:
 
 | Value | Note |
 |---|---|
-| taker fee 0.04% | read at start |
-| maker fee today | 0 on the August 2026 fills; read at start |
-| funding interval of SOLUSDC | 8 h is the reported default |
+| funding interval of SOLUSDC | 8 h is the reported default; no payment was reported at 20:00 UTC on 2026-12-05 while a position was open |
 
 ## 10. Sources
 
@@ -577,4 +627,6 @@ Unverified:
 - Binance developers, USDⓈ-M Futures user data streams: https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/user-data-streams
 - Binance developers, USDⓈ-M Futures common definition: https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition
 - Binance developers, USDⓈ-M Futures trade REST API: https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Query-Order
+- Binance developers, USDⓈ-M Futures change log, entry of 2025-11-06 on conditional orders: https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/change-log
+- Binance developers, USDⓈ-M Futures error codes, -4164 and -4509: https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code
 - Binance developers, full documentation text: https://developers.binance.com/en/docs/llms-full.txt

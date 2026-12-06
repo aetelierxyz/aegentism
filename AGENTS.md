@@ -22,7 +22,7 @@ Rules for any agent working in this repository.
 - No comment lines in code, scripts or commands.
 - No mention of authorship or of the tools used to write a file.
 - No planning, status or milestone text in repository files.
-- A statement about a venue carries its status: observed, documented, reported, derived, assumed or unverified.
+- A statement about a venue carries its status: observed, documented, reported, measured, derived, assumed or unverified.
 
 ## Entry points
 
