@@ -1,9 +1,12 @@
+use std::path::Path;
+
 use aegent_mm_core::params::{Target, Trigger};
 use aegent_mm_core::{Prices, reference};
 use aegent_mm_runner::config::{ConfigError, Environment, OnSignal, QuantityRule, Settings};
 use rust_decimal_macros::dec;
 
 const EXAMPLE: &str = include_str!("../settings.example.toml");
+const CONTAINER_EXAMPLE: &str = include_str!("../../container/settings.example.toml");
 
 fn mid_at_sixty_four() -> Prices {
     Prices {
@@ -35,6 +38,29 @@ fn the_example_settings_parse_and_give_the_grid_of_the_fourth_of_december() {
     let program = settings.program().expect("valid program");
     assert_eq!(program.floor(), dec!(80));
     assert_eq!(settings.resources().leverage, 5);
+}
+
+#[test]
+fn the_container_example_differs_from_the_example_only_in_its_paths() {
+    let container = Settings::parse(CONTAINER_EXAMPLE).expect("valid settings");
+    let example = Settings::parse(EXAMPLE).expect("valid settings");
+    assert_eq!(container.venue.environment, Environment::Demo);
+    assert_eq!(container.venue.symbol, example.venue.symbol);
+    assert_eq!(container.venue.api_key_env, None);
+    assert_eq!(container.venue.hmac_secret_env, None);
+    assert_eq!(
+        container.venue.api_key_file.as_deref(),
+        Some(Path::new("/run/secrets/aegent_mm_api_key"))
+    );
+    assert_eq!(
+        container.venue.hmac_secret_file.as_deref(),
+        Some(Path::new("/run/secrets/aegent_mm_hmac_secret"))
+    );
+    assert_eq!(container.files.directory, Path::new("/var/lib/aegent-mm"));
+    assert_eq!(container.status.listen.as_deref(), Some("0.0.0.0:8790"));
+    assert_eq!(container.grid, example.grid);
+    assert_eq!(container.resources, example.resources);
+    assert_eq!(container.program, example.program);
 }
 
 #[test]
