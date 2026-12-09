@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!aegent-mm/core/Cargo.toml
+!aegent-mm/core/src
+!aegent-mm/cells/Cargo.toml
+!aegent-mm/cells/src
+!aegent-mm/accounting/Cargo.toml
+!aegent-mm/accounting/src
+!aegent-mm/runner/Cargo.toml
+!aegent-mm/runner/src

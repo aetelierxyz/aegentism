@@ -1,0 +1,34 @@
+[venue]
+environment = "demo"
+symbol = "SOLUSDC"
+api_key_file = "/run/secrets/aegent_mm_api_key"
+hmac_secret_file = "/run/secrets/aegent_mm_hmac_secret"
+
+[grid]
+band = "0.20"
+grids = 20
+quantity = "smallest"
+take_profit_roi = "0.01"
+trigger = "last"
+close_tp_sl = true
+close_risk = true
+
+[resources]
+margin = "20"
+leverage = 5
+
+[program]
+start_value = "100"
+loss_cap = "0.2"
+dead_man_ms = 60000
+data_silence_ms = 5000
+stream_loss_ms = 10000
+backstop = true
+on_signal = "close"
+attention_margin = "5"
+
+[files]
+directory = "/var/lib/aegent-mm"
+
+[status]
+listen = "0.0.0.0:8790"

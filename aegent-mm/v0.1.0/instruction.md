@@ -32,7 +32,7 @@ loss cap   d = 0.20 on the first test: the guard closes everything when V < 80 U
 | account | verified, futures enabled; funds in a dedicated sub-account (leverage cap 5x) or in the main account, where the USDC futures balance holds only these funds |
 | modes | one-way position mode, cross margin, single-asset mode |
 | leverage | the smallest setting under which the start preconditions of definition 5.4 hold |
-| API key | trade-only, no withdrawal right, restricted to the server's address; set by the operator in the server's environment or in files only the operator can open |
+| API key | trade-only, no withdrawal right, restricted to the public addresses of the hosts that run the program; set by the operator in files only the operator can open, which the container reads read-only |
 
 ## 4. Repositories
 
@@ -120,7 +120,7 @@ decision     the operator approves one Θ, or none
 | Step | Who | What |
 |---|---|---|
 | prepare | agent | the approved `Θ` and `R`; the dry-run output of gate 4 for them |
-| start | operator | the start command on the server, carrying `Θ` and `R` |
+| start | operator | the start command on the host, carrying `Θ` and `R` |
 | run | program | definition sections 5 and 6 |
 | stop | operator, or an exit of the definition | `Command(stop, keep)`, or the exit's own closing |
 | after | — | nothing restarts by itself |
@@ -135,11 +135,39 @@ decision     the operator approves one Θ, or none
 - The settings file carries `Θ` as a range preset or as bounds, `R`, the program values and where the key is read from: the names of environment variables (`api_key_env`, `hmac_secret_env` or `ed25519_key_env`) or the paths of files only their owner can open (`api_key_file`, `hmac_secret_file`). The settings file never holds a key: a field that holds one is refused and not repeated. `aegent-mm/runner/settings.example.toml` shows every field.
 - An interrupt or terminate signal is `Command(stop, keep)`; `keep` follows `on_signal` in the settings.
 - After an exit by `guard` the file `guard-tripped.json` is written beside the status file. No run starts while it exists; removing it is the operator's reset.
-- Host: the home server, as a container. The development machine builds, tests, backtraces and runs gate 4.
-- The agent prepares server commands as single commands. The operator runs them.
+- Host: the container of `aegent-mm/container/`, on the development machine or on a cloud instance. The development machine also builds, tests and backtraces. Gate 4 runs as `check` in the container, on the host of the run.
+- The agent prepares host commands as single commands. The operator runs them.
 - Exchange-side protections follow definition 6.1. `T_dead`, `T_data` and `T_stream` are set with `Θ` and shown in the dry-run.
 
-By-hand procedure when the server is unreachable, by the operator, in the Binance app, on the account of the run:
+| Container part | Content |
+|---|---|
+| image | `Dockerfile`: the runner built with Rust 1.99.0, the toolchain of `rust-toolchain.toml`, on a distroless runtime; both base images pinned by digest; `.dockerignore` lets only the manifests and the sources into the build |
+| operator file | `.env` beside `compose.yaml`, made from `.env.example`: the user id, the settings file, the run directory, the two key files, the status port; never committed |
+| settings | mounted read-only at `/etc/aegent-mm/settings.toml`; key files at `/run/secrets/aegent_mm_api_key` and `/run/secrets/aegent_mm_hmac_secret`; `directory = "/var/lib/aegent-mm"`; `listen = "0.0.0.0:8790"`; `settings.example.toml` there shows them |
+| user | `AEGENT_MM_USER`: the uid:gid that owns the key files, which stay mode 600 |
+| restart | none: a program that ends stays ended |
+| stop | `docker compose stop` sends the terminate signal and waits 120 s for the closing before it kills the program |
+| status | published on `127.0.0.1` only, at `AEGENT_MM_STATUS_PORT` |
+| log | the program's output, at most five files of 10 MB |
+
+| Step | Command, in `aegent-mm/container/` |
+|---|---|
+| build | `AEGENT_MM_REVISION=$(git rev-parse HEAD) docker compose build check` |
+| dry-run | `docker compose run --rm check` |
+| start | `docker compose --profile live up -d live` |
+| status | `curl -s http://127.0.0.1:8790` |
+| log | `docker compose logs -f live` |
+| stop | `docker compose stop live` |
+| close after a program that ended without closing | `docker compose run --rm close` |
+
+- The demo environment uses its own operator file, `demo.env`, with a demo settings file, the demo keys, its own `AEGENT_MM_PROJECT` and its own status port: the same commands with `--env-file demo.env`, the service `demo` in place of `live`, and `docker compose --env-file demo.env run --rm demo close /etc/aegent-mm/settings.toml` to close.
+- On the development machine a run lasts only while the machine is awake: asleep, the program stops renewing the dead-man switch and the venue cancels its orders (derived from the crash test of 2026-12-05 on the demo environment).
+- A cloud instance needs Docker Engine with the compose plugin, a clone of this repository at the commit to run, and its own operator file.
+- The API key's address restriction holds the public IPv4 address of every host of a run. The futures API hosts publish no IPv6 address (measured 2026-12-05).
+- Binance refuses API requests from restricted locations (reported). `check` on the instance shows whether its location is served, before any start.
+- An instance with the development machine's architecture can load the image instead of building it: `docker save aegent-mm:local | ssh <host> docker load`.
+
+By-hand procedure when the host is unreachable, by the operator, in the Binance app, on the account of the run:
 
 1. Cancel all open orders on SOLUSDC, stop orders included.
 2. Close the SOLUSDC position at market.
@@ -166,7 +194,7 @@ By-hand procedure when the server is unreachable, by the operator, in the Binanc
 | a position is open without its backstop order |
 | a run ended by `guard`, `backstop`, `failure` or `risk` |
 
-- The status is served read-only on the server's internal network. `aetelier-sentinel` probes it with an `http` target judged on a JSON field.
+- The status is served read-only and published on the host's loopback address only. `aetelier-sentinel` probes it through a private network to the host, with an `http` target judged on a JSON field.
 - The event log holds one JSON line per fill, per exit and per daily checkpoint.
 
 ## 12. Reviews and changes

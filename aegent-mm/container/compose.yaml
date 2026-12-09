@@ -1,0 +1,71 @@
+name: "${AEGENT_MM_PROJECT:-aegent-mm}"
+
+x-runner: &runner
+  image: aegent-mm:local
+  user: "${AEGENT_MM_USER:?set AEGENT_MM_USER to the uid:gid that owns the key files}"
+  init: true
+  restart: "no"
+  stop_grace_period: 120s
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - "no-new-privileges:true"
+  volumes:
+    - type: bind
+      source: "${AEGENT_MM_SETTINGS:?set AEGENT_MM_SETTINGS to the settings file}"
+      target: /etc/aegent-mm/settings.toml
+      read_only: true
+    - type: bind
+      source: "${AEGENT_MM_RUN_DIR:?set AEGENT_MM_RUN_DIR to the run directory}"
+      target: /var/lib/aegent-mm
+  secrets:
+    - source: api_key
+      target: aegent_mm_api_key
+    - source: hmac_secret
+      target: aegent_mm_hmac_secret
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  check:
+    <<: *runner
+    build:
+      context: ../..
+      dockerfile: aegent-mm/container/Dockerfile
+      args:
+        REVISION: "${AEGENT_MM_REVISION:-unknown}"
+    command: ["check", "/etc/aegent-mm/settings.toml"]
+
+  demo:
+    <<: *runner
+    profiles: ["demo"]
+    pull_policy: never
+    command: ["run", "/etc/aegent-mm/settings.toml"]
+    ports:
+      - "127.0.0.1:${AEGENT_MM_STATUS_PORT:-8790}:8790"
+
+  live:
+    <<: *runner
+    profiles: ["live"]
+    pull_policy: never
+    command: ["run", "/etc/aegent-mm/settings.toml", "--live"]
+    ports:
+      - "127.0.0.1:${AEGENT_MM_STATUS_PORT:-8790}:8790"
+
+  close:
+    <<: *runner
+    profiles: ["close"]
+    pull_policy: never
+    command: ["close", "/etc/aegent-mm/settings.toml", "--live"]
+
+secrets:
+  api_key:
+    file: "${AEGENT_MM_API_KEY_FILE:?set AEGENT_MM_API_KEY_FILE to the API key file}"
+  hmac_secret:
+    file: "${AEGENT_MM_HMAC_SECRET_FILE:?set AEGENT_MM_HMAC_SECRET_FILE to the HMAC secret file}"
